@@ -128,20 +128,19 @@ window.__ModuleLoader__.load({
       '.dmv_native:disabled{cursor:default;opacity:.4}',
       // Per-model switch: a compact trailing cell inside one model row.
       //
-      // The row is a CSS grid with exactly four columns
-      // (`minmax(0,1.4fr) minmax(0,1fr) auto auto`: id, name, options, remove).
-      // Our mount is a fifth child, so without a fifth column track the grid
-      // wraps it onto a second line and the switch floats under the row.
+      // The row is a CSS grid, and its track count is NOT stable between
+      // releases: 0.2.1 used four tracks for id / name / options / remove,
+      // while 0.2.2 added a leading drag handle and pinned the name field to
+      // track 3, giving `auto minmax(0,1.4fr) minmax(0,1fr) auto auto`.
       //
-      // The override is written as `!important` on a `:has()`-qualified class
-      // match rather than `:where()`: `:where()` contributes zero specificity, so
-      // the page's own `.hash_modelRow` rule beat it and the extra track never
-      // applied. This selector restates the page's four tracks verbatim and adds
-      // exactly one, so untouched rows (which lack the `:has()` match) keep the
-      // page's own layout.
+      // Restating either template by hand is what broke this feature when
+      // 0.2.2 shipped, so no template is restated here at all. Instead
+      // `placeModelMount()` measures the row's own explicit tracks and parks
+      // the mount on row 1 in the first track after them. A track that only a
+      // mount occupies is an implicit one, which costs the page nothing and
+      // keeps following the page's layout in any future release.
       '.dmv_modelMount{display:inline-flex;align-items:center;justify-content:center;margin-left:2px;padding-left:6px;border-left:.5px solid var(--dsw-alias-settings-card-stroke)}',
       '.dmv_modelRow{display:inline-flex;align-items:center;gap:4px}',
-      'div:has(> .dmv_modelMount){grid-template-columns:minmax(0,1.4fr) minmax(0,1fr) auto auto auto !important}',
     ].join('')
 
     /**
@@ -651,7 +650,19 @@ window.__ModuleLoader__.load({
         if (card === null || card === undefined) return undefined
         const observer = new MutationObserver(sync)
         observer.observe(card, { childList: true, subtree: true })
-        return () => observer.disconnect()
+        // The row's track count comes from its own computed style, and a
+        // container query changes it when the editor narrows below 440px
+        // WITHOUT touching the DOM. Watching the card's box re-places the
+        // mounts so the switch never ends up stacked on the remove button.
+        let resizeObserver
+        if (typeof ResizeObserver === 'function') {
+          resizeObserver = new ResizeObserver(() => { sync() })
+          resizeObserver.observe(card)
+        }
+        return () => {
+          observer.disconnect()
+          resizeObserver?.disconnect()
+        }
       }, [route])
 
       // Every hook above runs unconditionally, so this early return is safe: it
@@ -754,45 +765,69 @@ window.__ModuleLoader__.load({
 
     // ── per-model switches inside the provider editor ─────────────────────────
     /**
+     * The page's own marker for one model row.
+     *
+     * `ModelRow` renders it as `<div class="…modelEntry" data-row-key={rowKey}>`
+     * and uses the attribute itself (`closest('[data-row-key]')`) for its drag
+     * bookkeeping, so it is a real contract rather than an incidental class
+     * name. Nothing else in the settings-models package sets it.
+     */
+    const MODEL_ENTRY = '[data-row-key]'
+
+    /**
      * Find the provider editor's model rows.
      *
      * The editor is NOT a slot: it is rendered inline by the Models page when the
-     * user opens 编辑, and it exposes no extension seat. So its model rows are
-     * located structurally, exactly like the card's action row:
+     * user opens 编辑, and it exposes no extension seat, so its rows have to be
+     * found in the DOM.
      *
-     *   <section aria-label="<models>">            the model catalog block
-     *     <div>                                     head (title / reset)
-     *     <div>                                     model list
-     *       <div class="…modelEntry">               one model
-     *         <div class="…modelRow">               id / name inputs + 2 buttons
+     * Two locators are used, best first:
      *
-     * The catalog section is found by its `aria-label` matching the editor's own
-     * "models" heading text, and each row by "the row div's last child is a
-     * button" — no hashed class names.
+     * 1. `[data-row-key]` — the semantic marker 0.2.2+ renders on every entry.
+     *    The returned element is the entry's grid row (the child div that holds
+     *    the id field, the action buttons and the switch mount).
+     * 2. The pre-0.2.2 STRUCTURAL shape, where the row div's last real child is
+     *    a button:
+     *
+     *      <section aria-label="<models>">
+     *        <div>                          model list
+     *          <div class="…modelEntry">    one model
+     *            <div class="…modelRow">    id / name inputs + 2 buttons
+     *
+     * 0.2.2 dropped locator 2 without warning: the row now ends with the name
+     * field's `<label>` (or the expanded advanced block), because the drag
+     * handle moved to the front and the name field moved last in source order.
+     * "Last child is a button" therefore matched ZERO rows and every per-model
+     * switch silently disappeared. Locator 1 does not depend on child order,
+     * so a further reshuffle of the row's contents cannot break it again.
      *
      * @param scope - an element containing the editor.
      * @returns the model row elements, in document order.
      */
     function findModelRows(scope) {
       const rows = []
-      const sections = scope.querySelectorAll('section[aria-label]')
-      for (const section of sections) {
-        // The catalog block is the section whose rows each carry a trailing
-        // button (the remove-model trash). Other sections in the editor are
-        // single fields and match nothing.
-        const candidates = section.querySelectorAll('div')
-        for (const div of candidates) {
+      // Locator 1: the semantic entry marker.
+      for (const entry of scope.querySelectorAll(MODEL_ENTRY)) {
+        if (!(entry instanceof HTMLElement)) continue
+        if (entry.querySelector('input[type="text"]') === null) continue
+        const grid = [...entry.children].find(child => child instanceof HTMLElement && child.tagName === 'DIV')
+        if (grid === undefined) continue
+        rows.push(grid)
+      }
+      if (rows.length > 0) return rows
+      // Locator 2: the pre-0.2.2 structural shape, kept for older releases.
+      for (const section of scope.querySelectorAll('section[aria-label]')) {
+        for (const div of section.querySelectorAll('div')) {
           if (div.querySelector('input[type="text"]') === null) continue
-          // A model row's action buttons are its last REAL children. Our own
-          // mount point may already be appended after them, so the trailing
-          // run of non-mount children is what gets inspected — otherwise a row
-          // that already carries a mount would stop looking like a row, the
-          // next sync would report zero rows, and the switches would be torn
-          // out again by our own append (an oscillating self-inflicted loop).
+          // A row's action buttons are its last REAL children. Our own mount may
+          // already be appended after them, so the trailing run of non-mount
+          // children is what gets inspected — otherwise a row that already
+          // carries a mount would stop looking like a row, the next sync would
+          // report zero rows, and the switches would be torn out again by our
+          // own append (an oscillating self-inflicted loop).
           const tail = [...div.children].filter(child => !child.classList.contains('dmv_modelMount'))
           if (tail.length === 0) continue
-          const last = tail[tail.length - 1]
-          if (last.tagName !== 'BUTTON') continue
+          if (tail[tail.length - 1].tagName !== 'BUTTON') continue
           // Only the immediate row wrapper, not an ancestor that happens to hold
           // the same descendants.
           const nested = [...div.querySelectorAll('div')].some(
@@ -819,16 +854,62 @@ window.__ModuleLoader__.load({
     }
 
     /**
+     * Park one mount on row 1 in the first track after the row's explicit grid.
+     *
+     * The track count is MEASURED from the page's own computed
+     * `grid-template-columns` rather than assumed, because 0.2.2 changed the
+     * model row from four tracks to five (a drag handle was added in front and
+     * the name field moved to track 3). Placing the mount past the last explicit
+     * track creates an implicit one, so the page's template is never rewritten —
+     * which is exactly the assumption that broke when 0.2.2 shipped.
+     *
+     * Re-running this is safe and idempotent, which matters because a container
+     * query flips the row between four and five tracks as the editor narrows.
+     *
+     * @param row - the model row (the grid container).
+     * @param mount - the mount element appended to it.
+     */
+    function placeModelMount(row, mount) {
+      mount.style.gridRow = '1'
+      // A row that is not laid out, or a DOM without layout (jsdom in tests),
+      // reports no usable track list. Leaving the column unset then lets the
+      // grid auto-flow the switch inside the row instead of dropping it.
+      const computed = getComputedStyle(row).gridTemplateColumns
+      const widths = typeof computed === 'string' && computed.trim() !== '' && computed.trim() !== 'none'
+        ? computed.trim().split(/\s+/)
+        : []
+      // A track list is part of the MEASUREMENT it is used to compute: once this
+      // mount owns the last track, re-measuring counts that track too, so
+      // `count + 1` walks the switch one column further on every sync. Each extra
+      // track also eats a slice of the page's flexible tracks — the model id field
+      // shrank ~3.5px per sync in a measurement of ten, so a long-lived window
+      // would eventually squeeze the row's own fields to nothing.
+      //
+      // So only place the mount while it is NOT already past the page's last
+      // non-empty track; once it is, leave the column alone. A container query
+      // that narrows the row drops a track, which keeps the mount beyond the last
+      // track as well, so the same guard holds without re-measuring.
+      const nonEmpty = widths.filter(width => Number.parseFloat(width) > 0).length
+      const current = Number.parseInt(mount.style.gridColumn, 10)
+      if (Number.isFinite(current) && current >= nonEmpty) return
+      mount.style.gridColumn = nonEmpty > 0 ? String(nonEmpty + 1) : ''
+    }
+
+    /**
      * Attach (idempotently) one mount point to the end of a model row.
-     * @param row - the model row element.
+     * @param row - the model row (the grid container).
      * @returns the mount point.
      */
     function modelMountIn(row) {
       const existing = row.querySelector(':scope > .dmv_modelMount')
-      if (existing !== null) return existing
+      if (existing !== null) {
+        placeModelMount(row, existing)
+        return existing
+      }
       const mount = document.createElement('span')
       mount.className = 'dmv_modelMount'
       row.appendChild(mount)
+      placeModelMount(row, mount)
       return mount
     }
 

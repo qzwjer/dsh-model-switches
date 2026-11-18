@@ -1,6 +1,6 @@
 {
   "name": "dsh-model-switches",
-  "version": "1.0.0",
+  "version": "1.0.2",
   "description": "DeepSeek Harness plugin: per-provider and per-model switches for the composer's model picker. Settings → Models gains a toggle on every provider card and inside every provider's model catalog; switched-off entries stop being offered, without touching provider config or interrupting running sessions.",
   "type": "module",
   "main": "./index.js",

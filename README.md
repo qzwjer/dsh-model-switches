@@ -60,7 +60,7 @@ dsh plugin --profile <profile> add <path-to-tgz>
 | 项 | 值 |
 |---|---|
 | `engines.dsh` | `>=0.2.0 <0.3.0` |
-| 已在 | `@deepseek-ai/dsh` 0.2.1-rc.2 上验证 |
+| 已在 | `@deepseek-ai/dsh` 0.2.2-rc.3 上验证（0.2.1-rc.2 亦可用） |
 
 握手点都来自 DSH 的公开/稳定结构：`settings.describe` / `settings.mutate` 的 RPC 形状、
 `settings.models.provider-card` 插槽、`LlmRuntime.listModels`。若未来 DSH 改了这些，
@@ -106,19 +106,28 @@ Models 页只开放三个扩展位（`provider-card` / `sign-in` / `footer`）�
 
 ### 模型级开关
 
-「编辑」面板同样**没有**扩展插槽，模型行也是靠结构定位的：找到 `section[aria-label]`
-里那些「末尾是按钮、且含文本框」的 `div`，在每个后面挂一个 `.dmv_modelMount`，再 portal 进去。
+「编辑」面板同样**没有**扩展插槽，模型行也只能靠结构定位。0.2.2（rc.3）重写了行的
+DOM：每行现在是 `<div data-row-key>`，里面才是一个 5 轨的 grid（拖拽把手 / 模型 ID /
+显示名称 / 模型选项 / 删除），而且源码里「显示名称」排在最后——旧版「末尾是按钮的
+`div`」这条判据在 rc.3 上一行都匹配不到，开关就是从这里消失的。现在的做法：
 
-这里有两个真实的坑：
+1. 以 `[data-row-key]` 为行锚点（要求该行内同时存在 `input[type=text]`），取它的第一个
+   `div` 子元素作为 grid 容器；
+2. 读该容器的 `getComputedStyle(...).gridTemplateColumns` 数出轨道数，把挂载点放在
+   `grid-row: 1; grid-column: <末尾 + 1>`——多出来的那一条是隐式轨道，不改变页面自己的
+   列宽，因此不再需要覆盖 `grid-template-columns`（旧版的 `!important` 补丁已删除）；
+3. 容器查询把行收窄到 4 轨时，同一条规则依然成立（挂载点始终落在最后一条轨道之后）。
 
-1. **自我破坏的循环**：挂载点被 append 到行末后，该行的 `lastElementChild` 不再是按钮，
-   于是下一轮扫描「认不出」这一行、报告 0 行，把刚建好的开关又拆掉——表现为开关闪一下
-   就消失。修法是判定时先剔除 `dmv_modelMount` 再取最后一个真子元素。
-2. **网格换行**：模型行是 `grid-template-columns: minmax(0,1.4fr) minmax(0,1fr) auto auto`
-   （id / 名称 / 选项 / 删除），挂载点是第 5 个子元素，不加列就会掉到第二行。
-   用 `div:has(> .dmv_modelMount)` 补一列即可——但**必须带 `!important`**：最初写成
-   `:where(...)`，而 `:where()` 的特异性为 0，被页面自己的 `.hash_modelRow` 压过，规则
-   根本没生效。
+> **踩过的坑（1.0.2 修复）**：第 2 步读到的模板字符串**已经包含插件自己创建的那条隐式
+> 轨道**，于是每次 `sync()` 都「数出 N 条 → 放到 N+1」，把开关一路往右挪，并把页面的
+> `fr` 轨道每次挤窄几像素。短命页面看不出来（每次新开都是对的），但在一个开了几小时的
+> 窗口里，几十次编辑/滚动/缩放之后行内轨道被挤成 0，行的 min-content 溢出卡片，开关
+> 就被设置面板的滚动容器裁掉了——这正是「厂商级开关还在、模型级开关消失」的成因。
+> 修法是：只有当挂载点当前列**不大于**非零轨道数时才重新放置（`current >= nonEmpty`
+> 直接 return）。复测：连续 30 轮强制 `sync()` 后，列号、轨道数、ID 输入框宽度全部不变。
+>
+> 回退分支（旧版 4 轨结构）仍然保留，识别时照旧要先剔除 `dmv_modelMount`，否则
+> 「行末是按钮」的判据会被自己刚插进去的挂载点破坏，表现为开关闪一下就没。
 
 ## 性能与闪烁（0.4.x）
 
