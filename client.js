@@ -806,13 +806,15 @@ window.__ModuleLoader__.load({
      */
     function findModelRows(scope) {
       const rows = []
-      // Locator 1: the semantic entry marker.
+      // Locator 1: the semantic entry marker. 0.2.3 split the marker from the
+      // grid — `[data-row-key]` is now the card with five explicit tracks and
+      // its row child is a `subgrid` — so the entry, not its child, is what this
+      // returns; modelGrid() below finds whichever of the two owns the tracks.
       for (const entry of scope.querySelectorAll(MODEL_ENTRY)) {
         if (!(entry instanceof HTMLElement)) continue
         if (entry.querySelector('input[type="text"]') === null) continue
-        const grid = [...entry.children].find(child => child instanceof HTMLElement && child.tagName === 'DIV')
-        if (grid === undefined) continue
-        rows.push(grid)
+        if (modelGrid(entry) === null) continue
+        rows.push(entry)
       }
       if (rows.length > 0) return rows
       // Locator 2: the pre-0.2.2 structural shape, kept for older releases.
@@ -839,6 +841,49 @@ window.__ModuleLoader__.load({
         if (rows.length > 0) break
       }
       return rows
+    }
+
+    /**
+     * Parse an element's computed track list into the widths it declares.
+     *
+     * `none` (not a grid) and `subgrid` (0.2.3's row) are not track lists: the
+     * former has no tracks at all, and the latter serialises as
+     * `subgrid [line-name] …`, which neither parses as a width nor can be
+     * counted reliably.
+     *
+     * @param element - the candidate grid container.
+     * @returns the declared track widths, or an empty array when there are none.
+     */
+    function layoutTracks(element) {
+      if (element === null || element === undefined) return []
+      const computed = getComputedStyle(element).gridTemplateColumns
+      if (typeof computed !== 'string') return []
+      const trimmed = computed.trim()
+      if (trimmed === '' || trimmed === 'none' || trimmed.startsWith('subgrid')) return []
+      return trimmed.split(/\s+/)
+    }
+
+    /**
+     * Resolve the element that owns one model row's grid tracks.
+     *
+     * 0.2.3 moved the tracks off the row and onto its `[data-row-key]` card, so
+     * the row became `grid-template-columns: subgrid`. A `subgrid` child cannot
+     * be placed past the subgrid's span — its columns are the parent's — so a
+     * mount appended to the row and given a column beyond the last track gets
+     * dropped into the first free cell instead, which is how the switch ended
+     * up in front of the drag handle. The mount therefore has to be a child of
+     * whichever element actually owns the tracks.
+     *
+     * @param entry - the model entry (card) element.
+     * @returns the track owner, or null when neither element is laid out.
+     */
+    function modelGrid(entry) {
+      for (const candidate of [entry, ...entry.children]) {
+        if (!(candidate instanceof HTMLElement)) continue
+        if (candidate !== entry && candidate.tagName !== 'DIV') continue
+        if (layoutTracks(candidate).length > 0) return candidate
+      }
+      return null
     }
 
     /**
@@ -874,10 +919,7 @@ window.__ModuleLoader__.load({
       // A row that is not laid out, or a DOM without layout (jsdom in tests),
       // reports no usable track list. Leaving the column unset then lets the
       // grid auto-flow the switch inside the row instead of dropping it.
-      const computed = getComputedStyle(row).gridTemplateColumns
-      const widths = typeof computed === 'string' && computed.trim() !== '' && computed.trim() !== 'none'
-        ? computed.trim().split(/\s+/)
-        : []
+      const widths = layoutTracks(row)
       // A track list is part of the MEASUREMENT it is used to compute: once this
       // mount owns the last track, re-measuring counts that track too, so
       // `count + 1` walks the switch one column further on every sync. Each extra
@@ -897,19 +939,26 @@ window.__ModuleLoader__.load({
 
     /**
      * Attach (idempotently) one mount point to the end of a model row.
-     * @param row - the model row (the grid container).
+     * @param entry - the model entry (card) element.
      * @returns the mount point.
      */
-    function modelMountIn(row) {
-      const existing = row.querySelector(':scope > .dmv_modelMount')
+    function modelMountIn(entry) {
+      const host = modelGrid(entry) ?? entry
+      // A mount parked in the other candidate (the card itself, or the row that
+      // became a subgrid) would keep its portal alive and duplicate the switch,
+      // so strays are removed before the real one is placed.
+      for (const stray of entry.querySelectorAll('.dmv_modelMount')) {
+        if (stray.parentElement !== host) stray.remove()
+      }
+      const existing = host.querySelector(':scope > .dmv_modelMount')
       if (existing !== null) {
-        placeModelMount(row, existing)
+        placeModelMount(host, existing)
         return existing
       }
       const mount = document.createElement('span')
       mount.className = 'dmv_modelMount'
-      row.appendChild(mount)
-      placeModelMount(row, mount)
+      host.appendChild(mount)
+      placeModelMount(host, mount)
       return mount
     }
 

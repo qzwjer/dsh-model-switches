@@ -60,7 +60,7 @@ dsh plugin --profile <profile> add <path-to-tgz>
 | 项 | 值 |
 |---|---|
 | `engines.dsh` | `>=0.2.0 <0.3.0` |
-| 已在 | `@deepseek-ai/dsh` 0.2.2-rc.3 上验证（0.2.1-rc.2 亦可用） |
+| 已在 | `@deepseek-ai/dsh` 0.2.3-alpha.2 上验证（0.2.2-rc.3、0.2.1-rc.2 亦可用） |
 
 握手点都来自 DSH 的公开/稳定结构：`settings.describe` / `settings.mutate` 的 RPC 形状、
 `settings.models.provider-card` 插槽、`LlmRuntime.listModels`。若未来 DSH 改了这些，
@@ -111,12 +111,26 @@ DOM：每行现在是 `<div data-row-key>`，里面才是一个 5 轨的 grid（
 显示名称 / 模型选项 / 删除），而且源码里「显示名称」排在最后——旧版「末尾是按钮的
 `div`」这条判据在 rc.3 上一行都匹配不到，开关就是从这里消失的。现在的做法：
 
-1. 以 `[data-row-key]` 为行锚点（要求该行内同时存在 `input[type=text]`），取它的第一个
-   `div` 子元素作为 grid 容器；
-2. 读该容器的 `getComputedStyle(...).gridTemplateColumns` 数出轨道数，把挂载点放在
-   `grid-row: 1; grid-column: <末尾 + 1>`——多出来的那一条是隐式轨道，不改变页面自己的
-   列宽，因此不再需要覆盖 `grid-template-columns`（旧版的 `!important` 补丁已删除）；
-3. 容器查询把行收窄到 4 轨时，同一条规则依然成立（挂载点始终落在最后一条轨道之后）。
+1. 以 `[data-row-key]` 为行锚点（要求该行内同时存在 `input[type=text]`）；
+2. 找到**真正持有轨道**的那个元素：0.2.3 起 `[data-row-key]` 自己就是 5 轨 grid，
+   它的第一个 `div` 子元素改成了 `grid-template-columns: subgrid`；0.2.2 及更早则相反
+   （`[data-row-key]` 是普通包装，`div` 子元素才有轨道）。挂载点必须挂在轨道持有者的
+   直接子级上——`subgrid` 子元素的列由父级决定，它无法为挂载点新增轨道，元素会被浏览器
+   丢进第一个空单元格（0.2.3 里开关跑到行首、压在拖拽把手上的原因）；
+3. 读该容器的 `getComputedStyle(...).gridTemplateColumns` 数出轨道数（`subgrid`/`none`
+   都不是轨道表，直接跳过），把挂载点放在 `grid-row: 1; grid-column: <末尾 + 1>`——
+   多出来的那一条是隐式轨道，不改变页面自己的列宽，因此不再需要覆盖
+   `grid-template-columns`（旧版的 `!important` 补丁已删除）；
+4. 容器查询把行收窄到 4 轨时，同一条规则依然成立（挂载点始终落在最后一条轨道之后）。
+
+> **踩过的坑（1.0.3 修复）**：0.2.3-alpha.2 把轨道从行挪到了卡片上（`.modelEntry` 是
+> 5 轨 grid，`.modelRow` 变成 `subgrid`）。插件原来把挂载点追加到「`[data-row-key]` 的
+> 第一个 `div` 子元素」，也就是新的 subgrid 上；subgrid 的
+> `getComputedStyle().gridTemplateColumns` 序列化成 `subgrid [] [] [] [] [] []`，
+> 宽度解析全部失败 → 轨道数算成 0 → 列号留空 → 自动布局把开关塞进行首。
+> 修法是先定位轨道持有者再挂载，并把 `subgrid`/`none` 视为「没有轨道表」。
+> 复测：sensenova 的 8 行开关距卡片右边缘 7px（与删除按钮同一视觉列组），
+> `elementFromPoint` 命中按钮本体，点击可写回。
 
 > **踩过的坑（1.0.2 修复）**：第 2 步读到的模板字符串**已经包含插件自己创建的那条隐式
 > 轨道**，于是每次 `sync()` 都「数出 N 条 → 放到 N+1」，把开关一路往右挪，并把页面的
